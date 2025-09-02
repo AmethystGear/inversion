@@ -4,6 +4,7 @@ use bevy::render::camera::RenderTarget;
 use bevy::render::render_resource::*;
 use bevy::render::view::RenderLayers;
 use bevy::sprite::{Material2d, Material2dPlugin};
+use bevy::window::WindowResized;
 
 // --------- Invertible Material (Group 3) ----------
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
@@ -11,6 +12,10 @@ pub struct InvertibleMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub world_texture: Handle<Image>,
+    #[uniform(2)]
+    pub color_when_bg_white: Vec4,
+    #[uniform(3)]
+    pub color_when_bg_black: Vec4,
 }
 
 impl Material2d for InvertibleMaterial {
@@ -18,6 +23,9 @@ impl Material2d for InvertibleMaterial {
         "shaders/inverse_material.wgsl".into()
     }
 }
+
+#[derive(Resource)]
+struct TerrainImageHandle(pub Handle<Image>);
 
 // --------- Layers ----------
 const LAYER_WORLD: usize = 1;
@@ -30,7 +38,7 @@ fn main() {
         .add_plugins(DefaultPlugins)
         .add_plugins(Material2dPlugin::<InvertibleMaterial>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, animate)
+        .add_systems(Update, (animate, resize_world_image))
         .run();
 }
 
@@ -40,12 +48,13 @@ fn setup(
     mut color_materials: ResMut<Assets<ColorMaterial>>,
     mut invertible_materials: ResMut<Assets<InvertibleMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    windows: Query<&Window>,
 ) {
-    // Create off-screen image for the world pass
+    let window = windows.single().expect("expected window");
     let size = Extent3d {
-        width: 512,
-        height: 512,
-        ..default()
+        width: window.physical_width(),
+        height: window.physical_height(),
+        depth_or_array_layers: 1,
     };
     let mut image = Image {
         texture_descriptor: TextureDescriptor {
@@ -63,17 +72,18 @@ fn setup(
         ..default()
     };
     image.resize(size);
-    let world_image_handle = images.add(image);
+    let terrain_image_handle = images.add(image);
 
     // Terrain camera (renders world to off-screen texture)
     commands.spawn((
         Camera2d,
         Camera {
             order: 0,
-            target: RenderTarget::Image(world_image_handle.clone().into()),
+            target: RenderTarget::Image(terrain_image_handle.clone().into()),
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
         },
-        Transform::from_xyz(0.0, 0.0, 1000.0), // camera z must be positive
+        Transform::from_xyz(400., 0.0, 1000.0), // z must be positive
         GlobalTransform::default(),
         RenderLayers::layer(LAYER_WORLD),
     ));
@@ -82,15 +92,16 @@ fn setup(
     commands.spawn((
         Camera2d,
         Camera::default(),
-        Transform::from_xyz(0.0, 0.0, 1000.0),
+        Transform::from_xyz(400., 0.0, 1000.0),
         GlobalTransform::default(),
+        RenderLayers::from_layers(&[LAYER_WORLD, 0]),
     ));
 
     // ---- Group 1: world geometry (white square) ----
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(300.0, 300.0))),
+        Mesh2d(meshes.add(Rectangle::new(800.0, 800.0))),
         MeshMaterial2d(color_materials.add(ColorMaterial::from(Color::WHITE))),
-        Transform::from_xyz(0.0, 0.0, 0.0),
+        Transform::from_xyz(150.0, 0.0, 0.0),
         RenderLayers::layer(LAYER_WORLD),
     ));
 
@@ -103,18 +114,46 @@ fn setup(
 
     //---- Group 3: invertible entity (moving square) ----
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(80.0, 80.0))),
+        Mesh2d(meshes.add(Rectangle::new(500.0, 500.0))),
         MeshMaterial2d(invertible_materials.add(InvertibleMaterial {
-            world_texture: world_image_handle,
+            world_texture: terrain_image_handle.clone(),
+            color_when_bg_white: Vec4::from_array([1.0, 0.3, 0.0, 1.0]),
+            color_when_bg_black: Vec4::from_array([0.0, 0.3, 1.0, 1.0]),
         })),
         Transform::from_xyz(-250.0, 0.0, 10.0),
         Mover,
     ));
+
+    commands.insert_resource(TerrainImageHandle(terrain_image_handle.clone()));
 }
 
 // Move the invertible square back and forth
 fn animate(time: Res<Time>, mut q: Query<&mut Transform, With<Mover>>) {
     for mut transform in &mut q {
         transform.translation.x = (time.elapsed_secs().sin()) * 200.0;
+    }
+}
+
+fn resize_world_image(
+    mut images: ResMut<Assets<Image>>,
+    resize_events: EventReader<WindowResized>,
+    world_handle: Res<TerrainImageHandle>,
+    windows: Query<&Window>,
+) {
+    if resize_events.is_empty() {
+        return;
+    }
+
+    if let Some(image) = images.get_mut(&world_handle.0) {
+        let current = image.texture_descriptor.size;
+        let window = windows.single().expect("expected window");
+        let new = Extent3d {
+            width: window.physical_width(),
+            height: window.physical_height(),
+            depth_or_array_layers: 1,
+        };
+        if current != new {
+            image.resize(new);
+        }
     }
 }
