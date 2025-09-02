@@ -40,7 +40,7 @@ fn main() {
         .add_plugins(DefaultPlugins)
         .add_plugins(Material2dPlugin::<InvertibleMaterial>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (animate, animate2))
+        .add_systems(Update, (animate, animate2, resize_world_image))
         .run();
 }
 
@@ -138,4 +138,58 @@ fn animate2(time: Res<Time>, mut q: Query<&mut Transform, With<Mover2>>) {
         transform.translation.x = (time.elapsed_secs().sin()) * 0.0;
         transform.translation.y = (time.elapsed_secs().cos()) * 100.0;
     }
+}
+
+fn resize_world_image(
+    resize_events: EventReader<WindowResized>,
+    mut images: ResMut<Assets<Image>>,
+    mut invertible_materials: ResMut<Assets<InvertibleMaterial>>,
+    mut terrain_handle_res: ResMut<TerrainImageHandle>,
+    mut cameras: Query<&mut Camera>,
+    windows: Query<&Window>,
+) {
+    if resize_events.is_empty() {
+        return;
+    }
+
+    let window = windows.single().unwrap();
+    let new_size = Extent3d {
+        width: window.physical_width(),
+        height: window.physical_height(),
+        depth_or_array_layers: 1,
+    };
+
+    // Create new offscreen image
+    let mut new_image = Image {
+        texture_descriptor: TextureDescriptor {
+            label: None,
+            size: new_size,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
+            mip_level_count: 1,
+            sample_count: 1,
+            view_formats: &[],
+        },
+        ..default()
+    };
+    new_image.resize(new_size);
+    let new_handle = images.add(new_image);
+
+    // Update all invertible materials
+    for (_, mat) in invertible_materials.iter_mut() {
+        mat.world_texture = new_handle.clone();
+    }
+
+    // Update the offscreen camera to render to the new image
+    for mut camera in &mut cameras {
+        if let RenderTarget::Image(_) = camera.target {
+            camera.target = RenderTarget::Image(new_handle.clone().into());
+        }
+    }
+
+    // Replace the stored handle
+    terrain_handle_res.0 = new_handle;
 }
