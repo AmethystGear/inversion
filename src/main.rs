@@ -6,12 +6,11 @@ use bevy::render::view::RenderLayers;
 use bevy::sprite::{Material2d, Material2dPlugin};
 use bevy::window::WindowResized;
 
-// --------- Invertible Material ----------
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
 pub struct InvertibleMaterial {
     #[texture(0)]
     #[sampler(1)]
-    pub world_texture: Handle<Image>,
+    pub terrain_texture: Handle<Image>,
     #[uniform(2)]
     pub color_when_bg_white: Vec4,
     #[uniform(3)]
@@ -24,7 +23,6 @@ impl Material2d for InvertibleMaterial {
     }
 }
 
-// --------- Resources ----------
 #[derive(Resource)]
 struct TerrainImageHandle(pub Handle<Image>);
 
@@ -34,13 +32,16 @@ struct Mover;
 #[derive(Component)]
 struct Mover2;
 
+#[derive(Component)]
+struct OffscreenCamera;
+
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
         .add_plugins(Material2dPlugin::<InvertibleMaterial>::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, (animate, animate2, resize_world_image))
+        .add_systems(Update, (animate, animate2, resize_terrain_image))
         .run();
 }
 
@@ -53,31 +54,8 @@ fn setup(
     windows: Query<&Window>,
 ) {
     let window = windows.single().unwrap();
-    let size = Extent3d {
-        width: window.physical_width(),
-        height: window.physical_height(),
-        depth_or_array_layers: 1,
-    };
-
-    // Initialize the offscreen render target with proper pixel data
-    let mut image = Image {
-        texture_descriptor: TextureDescriptor {
-            label: None,
-            size,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
-            usage: TextureUsages::TEXTURE_BINDING
-                | TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::COPY_SRC,
-            mip_level_count: 1,
-            sample_count: 1,
-            view_formats: &[],
-        },
-        ..default()
-    };
-    image.resize(size);
+    let image = create_fullscreen_image(window);
     let terrain_image_handle = images.add(image);
-
     commands.insert_resource(TerrainImageHandle(terrain_image_handle.clone()));
 
     // Offscreen camera
@@ -93,7 +71,8 @@ fn setup(
         },
         Transform::from_xyz(0., 0.0, 1000.0),
         GlobalTransform::default(),
-        RenderLayers::layer(2)
+        RenderLayers::layer(2),
+        OffscreenCamera
     ));
 
     // Main camera
@@ -117,7 +96,7 @@ fn setup(
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(300., 300.))),
         MeshMaterial2d(invertible_materials.add(InvertibleMaterial {
-            world_texture: terrain_image_handle.clone(),
+            terrain_texture: terrain_image_handle.clone(),
             color_when_bg_white: Vec4::new(1., 0., 0., 1.),
             color_when_bg_black: Vec4::new(0., 0., 1., 1.),
         })),
@@ -140,30 +119,39 @@ fn animate2(time: Res<Time>, mut q: Query<&mut Transform, With<Mover2>>) {
     }
 }
 
-fn resize_world_image(
+fn resize_terrain_image(
     resize_events: EventReader<WindowResized>,
     mut images: ResMut<Assets<Image>>,
     mut invertible_materials: ResMut<Assets<InvertibleMaterial>>,
     mut terrain_handle_res: ResMut<TerrainImageHandle>,
-    mut cameras: Query<&mut Camera>,
+    mut offscreen_camera: Query<&mut Camera, With<OffscreenCamera>>,
     windows: Query<&Window>,
 ) {
     if resize_events.is_empty() {
         return;
     }
+    let image = create_fullscreen_image(windows.single().expect("there should be one window."));
+    let image = images.add(image);
 
-    let window = windows.single().unwrap();
-    let new_size = Extent3d {
+    let mut offscreen_camera = offscreen_camera.single_mut().expect("there should be one offscreen camera.");
+    offscreen_camera.target = RenderTarget::Image(image.clone().into());
+    for (_, mat) in invertible_materials.iter_mut() {
+        mat.terrain_texture = image.clone();
+    }
+
+    terrain_handle_res.0 = image;
+}
+
+fn create_fullscreen_image(window: &Window) -> Image {
+    let size = Extent3d {
         width: window.physical_width(),
         height: window.physical_height(),
         depth_or_array_layers: 1,
     };
-
-    // Create new offscreen image
-    let mut new_image = Image {
+    let mut image = Image {
         texture_descriptor: TextureDescriptor {
             label: None,
-            size: new_size,
+            size,
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba8UnormSrgb,
             usage: TextureUsages::TEXTURE_BINDING
@@ -175,21 +163,6 @@ fn resize_world_image(
         },
         ..default()
     };
-    new_image.resize(new_size);
-    let new_handle = images.add(new_image);
-
-    // Update all invertible materials
-    for (_, mat) in invertible_materials.iter_mut() {
-        mat.world_texture = new_handle.clone();
-    }
-
-    // Update the offscreen camera to render to the new image
-    for mut camera in &mut cameras {
-        if let RenderTarget::Image(_) = camera.target {
-            camera.target = RenderTarget::Image(new_handle.clone().into());
-        }
-    }
-
-    // Replace the stored handle
-    terrain_handle_res.0 = new_handle;
+    image.resize(size);
+    image
 }
